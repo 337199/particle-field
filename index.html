@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>手势粒子 - Gesture Particles</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Segoe UI', system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; }
+
+  #ui { position: absolute; top: 20px; left: 24px; color: #fff; pointer-events: none; z-index: 10; }
+  #ui h1 { font-size: 26px; font-weight: 700; letter-spacing: 3px; background: linear-gradient(135deg, #ff6fd8, #3813c2); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 6px; }
+  #ui .info { font-size: 13px; color: #888; line-height: 1.5; }
+
+  #status { position: absolute; top: 20px; right: 24px; padding: 6px 14px; border-radius: 16px; font-size: 12px; font-weight: 600; z-index: 10; color: #fff; }
+  .s-ready { background: rgba(255,111,216,0.15); border: 1px solid rgba(255,111,216,0.3); }
+  .s-track { background: rgba(56,19,194,0.2); border: 1px solid rgba(120,80,255,0.5); }
+
+  #camPreview {
+    position: absolute; bottom: 20px; right: 20px;
+    width: 160px; height: 120px;
+    border: 2px solid rgba(255,255,255,0.2); border-radius: 12px;
+    z-index: 10; overflow: hidden; background: #111; opacity: 0.7;
+  }
+  #camPreview video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+
+  #guide { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 16px; z-index: 10; }
+  .card { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 10px 16px; text-align: center; backdrop-filter: blur(12px); }
+  .card .icon { font-size: 26px; margin-bottom: 1px; }
+  .card .label { color: #aaa; font-size: 11px; }
+
+  #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; z-index: 100; transition: opacity 0.6s ease; }
+  #loading.hidden { opacity: 0; pointer-events: none; }
+  .spinner { width: 44px; height: 44px; border: 3px solid rgba(255,255,255,0.1); border-top-color: #ff6fd8; border-radius: 50%; animation: spin 0.8s linear infinite; margin-bottom: 14px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading p { color: #777; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <h1>PARTICLE FIELD</h1>
+  <div class="info">粒子数 <span id="count" style="color:#ff6fd8;font-weight:700">1200</span></div>
+  <div class="info">形态 <span id="shapeName" style="color:#ff6fd8">自由流动</span></div>
+</div>
+
+<div id="status" class="s-ready">等待摄像头…</div>
+
+<div id="camPreview"><video id="webcam" playsinline autoplay></video></div>
+
+<div id="guide">
+  <div class="card"><div class="icon">🖐</div><div class="label">手掌移动 · 操控粒子场</div></div>
+  <div class="card"><div class="icon">🤏</div><div class="label">捏合 · 粒子汇聚</div></div>
+  <div class="card"><div class="icon">✊</div><div class="label">握拳 · 粒子爆散</div></div>
+  <div class="card"><div class="icon">👆</div><div class="label">伸食指 · 切换形态</div></div>
+</div>
+
+<div id="loading"><div class="spinner"></div><p id="loadingMsg">正在启动…</p></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status'), loadingEl = $('loading'), loadingMsg = $('loadingMsg');
+const webcamVideo = $('webcam'), countEl = $('count'), shapeNameEl = $('shapeName');
+
+// ==================== THREE scene ====================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000005);
+scene.fog = new THREE.FogExp2(0x000005, 0.00015);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 80);
+camera.position.set(0, 1.2, 6);
+camera.lookAt(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.3;
+document.body.appendChild(renderer.domElement);
+
+// ==================== Particles ====================
+const PARTICLE_COUNT = 1200;
+const positions = new Float32Array(PARTICLE_COUNT * 3);
+const colors = new Float32Array(PARTICLE_COUNT * 3);
+const sizes = new Float32Array(PARTICLE_COUNT);
+const velocities = new Float32Array(PARTICLE_COUNT * 3);
+const restPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+const PALETTE = [
+  [1.0, 0.44, 0.85],
+  [0.6, 0.2, 1.0],
+  [0.2, 0.4, 1.0],
+  [0.0, 0.8, 0.9],
+  [1.0, 0.6, 0.3],
+  [0.3, 1.0, 0.6],
+];
+
+function initPositions() {
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    const r = 1.5 + Math.random() * 2.5;
+    const px = r * Math.sin(phi) * Math.cos(theta);
+    const py = r * Math.sin(phi) * Math.sin(theta);
+    const pz = r * Math.cos(phi);
+    positions[i * 3] = px;
+    positions[i * 3 + 1] = py;
+    positions[i * 3 + 2] = pz;
+    restPositions[i * 3] = px;
+    restPositions[i * 3 + 1] = py;
+    restPositions[i * 3 + 2] = pz;
+    velocities[i * 3] = 0;
+    velocities[i * 3 + 1] = 0;
+    velocities[i * 3 + 2] = 0;
+
+    const [r2, g, b] = PALETTE[Math.random() * PALETTE.length | 0];
+    colors[i * 3] = r2;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+    sizes[i] = 0.015 + Math.random() * 0.06;
+  }
+}
+initPositions();
+
+const texCanvas = document.createElement('canvas');
+texCanvas.width = 64; texCanvas.height = 64;
+const ctx = texCanvas.getContext('2d');
+const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+gradient.addColorStop(0, 'rgba(255,255,255,1)');
+gradient.addColorStop(0.15, 'rgba(255,255,255,0.9)');
+gradient.addColorStop(0.4, 'rgba(255,255,255,0.4)');
+gradient.addColorStop(0.7, 'rgba(255,255,255,0.05)');
+gradient.addColorStop(1, 'rgba(255,255,255,0)');
+ctx.fillStyle = gradient;
+ctx.fillRect(0, 0, 64, 64);
+const spriteTex = new THREE.CanvasTexture(texCanvas);
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+geo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+const mat = new THREE.PointsMaterial({
+  size: 0.08,
+  map: spriteTex,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  vertexColors: true,
+  transparent: true,
+  opacity: 0.85,
+});
+
+const particles = new THREE.Points(geo, mat);
+scene.add(particles);
+
+// ==================== Virtual hand ====================
+const handGroup = new THREE.Group(); scene.add(handGroup);
+
+const handDot = new THREE.Mesh(
+  new THREE.SphereGeometry(0.08, 16, 16),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+handGroup.add(handDot);
+
+const handRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.12, 0.14, 48),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.6, depthWrite: false })
+);
+handGroup.add(handRing);
+
+const handTrail = [];
+const MAX_TRAIL = 20;
+for (let i = 0; i < MAX_TRAIL; i++) {
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.025, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })
+  );
+  dot.visible = false;
+  handTrail.push(dot);
+  scene.add(dot);
+}
+
+// ==================== State ====================
+let hx = 0, hy = 0.6, hz = -2;
+let tx = 0, ty = 0.6, tz = -2;
+let pinch = false, wasPinch = false;
+let fist = false;
+let handSeen = false;
+let modelOk = false;
+
+let gestureState = 'open';
+let gestureTimer = 0;
+const GESTURE_SWITCH_COOLDOWN = 40;
+let shapeIndex = 0;
+const SHAPE_NAMES = ['自由流动', '螺旋漩涡', '立方体', '爱心', '星爆环', 'DNA双螺旋'];
+
+const rawLandmarks = new Array(21).fill(null).map(() => new THREE.Vector3());
+
+function mapLM(lm) {
+  return new THREE.Vector3(
+    (1 - lm.x) * 5 - 2.5,
+    (1 - lm.y) * 4.5 - 0.5,
+    lm.z * 3 - 2
+  );
+}
+
+// ==================== MediaPipe (CDN) ====================
+const MODEL_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/';
+let handsProc = null;
+
+async function initMediaPipe() {
+  loadingMsg.textContent = '正在加载手势引擎…';
+  console.log('[Particles] initMediaPipe start, window.Hands:', typeof window.Hands);
+
+  if (!window.Hands) {
+    console.error('[Particles] window.Hands is undefined!');
+    loadingMsg.innerHTML = '<span style="color:#f66">Hands 模块未加载</span>';
+    return false;
+  }
+
+  handsProc = new window.Hands({ locateFile: (f) => MODEL_BASE + f });
+  handsProc.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 0,
+    minDetectionConfidence: 0.65,
+    minTrackingConfidence: 0.55,
+  });
+
+  let resultCalls = 0;
+  handsProc.onResults((results) => {
+    resultCalls++;
+    if (resultCalls % 60 === 0) {
+      console.log('[Particles] onResults called', resultCalls, 'times, hands:', results.multiHandLandmarks?.length || 0);
+    }
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+      const lm = results.multiHandLandmarks[0];
+      handSeen = true;
+      statusEl.className = 's-track';
+      statusEl.textContent = '手势追踪中';
+
+      for (let i = 0; i < 21; i++) rawLandmarks[i].copy(mapLM(lm[i]));
+
+      const wrist = rawLandmarks[0], midMcp = rawLandmarks[9];
+      tx = (wrist.x + midMcp.x) / 2;
+      ty = (wrist.y + midMcp.y) / 2;
+      tz = (wrist.z + midMcp.z) / 2;
+
+      const t4 = lm[4], t8 = lm[8];
+      const pinchDist = Math.sqrt((t4.x - t8.x) ** 2 + (t4.y - t8.y) ** 2 + (t4.z - t8.z) ** 2);
+      pinch = pinchDist < 0.06;
+
+      const palm = new THREE.Vector3(
+        (lm[0].x + lm[9].x) / 2,
+        (lm[0].y + lm[9].y) / 2,
+        (lm[0].z + lm[9].z) / 2
+      );
+      let fistSum = 0;
+      for (const idx of [4, 8, 12, 16, 20]) {
+        const dx = lm[idx].x - palm.x, dy = lm[idx].y - palm.y, dz = lm[idx].z - palm.z;
+        fistSum += Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      fist = fistSum < 0.45;
+
+      if (gestureTimer > 0) gestureTimer--;
+      if (gestureTimer <= 0) {
+        const tips = [[4, 3], [8, 6], [12, 10], [16, 14], [20, 18]];
+        const extended = [];
+        for (let i = 0; i < 5; i++) {
+          extended.push(lm[tips[i][0]].y < lm[tips[i][1]].y);
+        }
+        if (extended[1] && !extended[2] && !extended[3] && !extended[4]) {
+          shapeIndex = (shapeIndex + 1) % SHAPE_NAMES.length;
+          setRestShape(shapeIndex);
+          gestureTimer = GESTURE_SWITCH_COOLDOWN;
+          console.log('Gesture: switch to shape', SHAPE_NAMES[shapeIndex]);
+        }
+        if (pinch && extended[2] && extended[3] && extended[4]) {
+          shapeIndex = (shapeIndex + 1) % SHAPE_NAMES.length;
+          setRestShape(shapeIndex);
+          gestureTimer = GESTURE_SWITCH_COOLDOWN;
+          console.log('Gesture: OK sign -> shape', SHAPE_NAMES[shapeIndex]);
+        }
+      }
+
+      const h = (1 - (lm[0].y + lm[9].y) / 2);
+      mat.opacity = 0.6 + h * 0.3;
+    } else {
+      handSeen = false; pinch = false; fist = false;
+      statusEl.className = 's-ready';
+      statusEl.textContent = '已就绪 · 挥手试试';
+    }
+  });
+
+  loadingMsg.textContent = '正在加载模型…';
+  console.log('[Particles] calling handsProc.initialize()...');
+  try {
+    await Promise.race([
+      handsProc.initialize().then(() => {
+        console.log('[Particles] initialize() resolved successfully');
+        return true;
+      }),
+      new Promise((_, r) => setTimeout(() => r(new Error('初始化超时(15s)')), 15000))
+    ]);
+    console.log('[Particles] MediaPipe ready');
+    return true;
+  } catch (e) {
+    console.error('[Particles] init failed:', e.message);
+    loadingMsg.innerHTML = '<span style="color:#f66">模型加载失败</span><br><small>' + e.message + '</small>';
+    return false;
+  }
+}
+
+async function startWebcam() {
+  loadingMsg.textContent = '正在启动摄像头…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: 'user' } });
+    webcamVideo.srcObject = stream;
+    await webcamVideo.play();
+    return true;
+  } catch (e) { loadingMsg.innerHTML = '<span style="color:#f66">摄像头失败</span><br><small>' + e.message + '</small>'; return false; }
+}
+
+async function processFrame() {
+  if (!handsProc || !modelOk || !webcamVideo.videoWidth) return;
+  try { await handsProc.send({ image: webcamVideo }); } catch (e) {
+    console.error('[Particles] processFrame error:', e);
+  }
+}
+
+// ==================== Shape generators ====================
+function setRestShape(idx) {
+  shapeNameEl.textContent = SHAPE_NAMES[idx];
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    let px, py, pz;
+    const j = i / PARTICLE_COUNT;
+
+    switch (idx) {
+      case 0:
+        {
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.acos(2 * Math.random() - 1);
+          const r = 1.5 + Math.random() * 2.5;
+          px = r * Math.sin(phi) * Math.cos(theta);
+          py = r * Math.sin(phi) * Math.sin(theta);
+          pz = r * Math.cos(phi);
+        }
+        break;
+
+      case 1:
+        {
+          const t = j * Math.PI * 6;
+          const r = 0.3 + j * 2.8;
+          px = Math.cos(t) * r;
+          py = (j - 0.5) * 5;
+          pz = Math.sin(t) * r;
+        }
+        break;
+
+      case 2:
+        {
+          const side = Math.floor(Math.random() * 6);
+          const u = (Math.random() - 0.5) * 3.5;
+          const v = (Math.random() - 0.5) * 3.5;
+          switch (side) {
+            case 0: px = 1.75; py = u; pz = v; break;
+            case 1: px = -1.75; py = u; pz = v; break;
+            case 2: px = u; py = 1.75; pz = v; break;
+            case 3: px = u; py = -1.75; pz = v; break;
+            case 4: px = u; py = v; pz = 1.75; break;
+            default: px = u; py = v; pz = -1.75; break;
+          }
+        }
+        break;
+
+      case 3:
+        {
+          const t = j * Math.PI * 2;
+          const scale = 2.2;
+          px = 16 * Math.pow(Math.sin(t), 3) * 0.12 * scale;
+          py = (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * 0.12 * scale;
+          pz = (Math.random() - 0.5) * 1.2;
+        }
+        break;
+
+      case 4:
+        {
+          const ring = Math.floor(j * 5);
+          const angle = j * Math.PI * 20 + ring * 0.5;
+          const r = 0.8 + ring * 0.7;
+          px = Math.cos(angle) * r;
+          py = Math.sin(angle) * r * 0.6;
+          pz = (Math.random() - 0.5) * 1.5;
+        }
+        break;
+
+      case 5:
+        {
+          const strand = i % 2;
+          const t = j * Math.PI * 5;
+          const r = 1.2;
+          const offset = strand * Math.PI;
+          px = Math.cos(t + offset) * r;
+          py = (j - 0.5) * 5;
+          pz = Math.sin(t + offset) * r;
+        }
+        break;
+    }
+
+    restPositions[i * 3] = px;
+    restPositions[i * 3 + 1] = py;
+    restPositions[i * 3 + 2] = pz;
+  }
+}
+
+// ==================== Update particles ====================
+function updateParticles(dt) {
+  const handPos = new THREE.Vector3(hx, hy, hz);
+
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const idx = i * 3;
+
+    const cx = positions[idx], cy = positions[idx + 1], cz = positions[idx + 2];
+    const rx = restPositions[idx], ry = restPositions[idx + 1], rz = restPositions[idx + 2];
+    let vx = velocities[idx], vy = velocities[idx + 1], vz = velocities[idx + 2];
+
+    if (handSeen) {
+      const dx = cx - handPos.x, dy = cy - handPos.y, dz = cz - handPos.z;
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.001;
+
+      if (pinch) {
+        const force = 3.5 / (dist + 0.3);
+        vx -= (dx / dist) * force * dt;
+        vy -= (dy / dist) * force * dt;
+        vz -= (dz / dist) * force * dt;
+      } else if (fist) {
+        const force = 8.0 / (dist + 0.3);
+        vx += (dx / dist) * force * dt;
+        vy += (dy / dist) * force * dt;
+        vz += (dz / dist) * force * dt;
+      } else {
+        const force = 0.6 / (dist + 0.5);
+        vx += (-dz) * force * dt;
+        vy += (dx * 0.3) * force * dt;
+        vz += (dx) * force * dt;
+      }
+
+      if (dist < 0.8) {
+        sizes[i] = Math.min(0.15, sizes[i] + 0.04);
+        colors[idx] = Math.min(1, colors[idx] + 0.1);
+        colors[idx + 1] = Math.min(1, colors[idx + 1] + 0.05);
+        colors[idx + 2] = Math.max(0, colors[idx + 2] - 0.05);
+      }
+    }
+
+    const springK = 1.2;
+    vx += (rx - cx) * springK * dt;
+    vy += (ry - cy) * springK * dt;
+    vz += (rz - cz) * springK * dt;
+
+    vx *= 0.94;
+    vy *= 0.94;
+    vz *= 0.94;
+
+    positions[idx] += vx * dt;
+    positions[idx + 1] += vy * dt;
+    positions[idx + 2] += vz * dt;
+
+    velocities[idx] = vx;
+    velocities[idx + 1] = vy;
+    velocities[idx + 2] = vz;
+
+    sizes[i] += (0.025 + Math.random() * 0.04 - sizes[i]) * 0.02;
+
+    const [cr, cg, cb] = PALETTE[i % PALETTE.length];
+    colors[idx] += (cr - colors[idx]) * 0.02;
+    colors[idx + 1] += (cg - colors[idx + 1]) * 0.02;
+    colors[idx + 2] += (cb - colors[idx + 2]) * 0.02;
+  }
+
+  geo.attributes.position.needsUpdate = true;
+  geo.attributes.color.needsUpdate = true;
+  geo.attributes.size.needsUpdate = true;
+}
+
+// ==================== Update hand visuals ====================
+const trailHistory = [];
+function updateHandVisuals() {
+  handGroup.position.set(hx, hy, hz);
+  handDot.material.opacity = handSeen ? 0.9 : 0.3;
+  handRing.visible = handSeen;
+
+  handRing.material.color.set(pinch ? 0xff4488 : fist ? 0xff6600 : 0xffffff);
+  handRing.material.opacity = pinch ? 0.9 : fist ? 0.7 : 0.4;
+
+  const ringScale = 1 + (pinch ? 0.6 : fist ? 1.5 : 0);
+  handRing.scale.setScalar(1 + (ringScale - handRing.scale.x) * 0.15);
+
+  if (handSeen) {
+    trailHistory.push({ x: hx, y: hy, z: hz });
+    if (trailHistory.length > MAX_TRAIL) trailHistory.shift();
+  }
+  for (let i = 0; i < MAX_TRAIL; i++) {
+    const t = trailHistory[trailHistory.length - 1 - i];
+    if (t) {
+      handTrail[i].position.set(t.x, t.y, t.z);
+      handTrail[i].visible = true;
+      handTrail[i].material.opacity = (1 - i / MAX_TRAIL) * 0.35;
+    } else {
+      handTrail[i].visible = false;
+    }
+  }
+}
+
+// ==================== Loop ====================
+const clk = new THREE.Clock();
+let fc = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clk.getDelta(), 1 / 20);
+  fc++;
+
+  if (fc % 2 === 0) processFrame();
+
+  const L = 0.25;
+  hx += (tx - hx) * L; hy += (ty - hy) * L; hz += (tz - hz) * L;
+
+  updateParticles(dt);
+  updateHandVisuals();
+
+  particles.rotation.y += dt * 0.08;
+  particles.rotation.x += dt * 0.03;
+
+  const t = Date.now() * 0.0003;
+  camera.position.x += (Math.sin(t) * 1.2 - camera.position.x) * 0.005;
+  camera.position.y += (1.2 + Math.cos(t * 0.7) * 0.5 - camera.position.y) * 0.005;
+  camera.lookAt(0, 0.3, 0);
+
+  renderer.render(scene, camera);
+}
+
+// ==================== Keyboard ====================
+addEventListener('keydown', (e) => {
+  const s = 0.4;
+  if (e.key === 'ArrowLeft') tx -= s;
+  if (e.key === 'ArrowRight') tx += s;
+  if (e.key === 'ArrowUp') tz -= s;
+  if (e.key === 'ArrowDown') tz += s;
+  if (e.key === 'w') ty += s;
+  if (e.key === 's') ty -= s;
+  if (e.key === '1') { pinch = true; handSeen = true; }
+  if (e.key === '2') { fist = true; handSeen = true; }
+  if (e.key === 'q') { shapeIndex = (shapeIndex + 1) % SHAPE_NAMES.length; setRestShape(shapeIndex); }
+});
+addEventListener('keyup', (e) => {
+  if (e.key === '1') pinch = false;
+  if (e.key === '2') fist = false;
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ==================== Boot ====================
+async function boot() {
+  console.log('[Particles] === Boot starting ===');
+  if (!window.Hands) {
+    console.error('[Particles] Hands not loaded');
+    loadingMsg.innerHTML = '<span style="color:#f66">Hands 加载失败</span>';
+    return;
+  }
+  console.log('[Particles] window.Hands OK');
+  const camOk = await startWebcam();
+  if (!camOk) return;
+  console.log('[Particles] Webcam OK');
+  modelOk = await initMediaPipe();
+  console.log('[Particles] modelOk:', modelOk);
+  loadingEl.classList.add('hidden');
+  statusEl.className = modelOk ? 's-ready' : '';
+  statusEl.textContent = modelOk ? '已就绪' : '键盘模式';
+  animate();
+}
+
+boot().catch((e) => { console.error(e); loadingMsg.innerHTML = '<span style="color:#f66">失败</span><br><small>' + e.message + '</small>'; });
+</script>
+</body>
+</html>
