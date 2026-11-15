@@ -139,11 +139,10 @@ const SHAPE_NAMES = ['自由流动', '螺旋', '立方体', '爱心', '星爆环
 let manualEffect = null;
 let effectEndsAt = 0;
 
-const MODEL_BASE = new URL('./vendor/hands/', import.meta.url).href;
 const SHAPE_HOLD_MS = 100;
 const SHAPE_RELEASE_MS = 150;
 let cameraSession = null;
-let handsScript;
+let handsInitialization = Promise.resolve();
 let pinch = false;
 let fist = false;
 let handSeen = false;
@@ -244,13 +243,13 @@ function onHandResults(results, now) {
   mat.opacity = 0.6 + (1 - palmY) * 0.3;
 }
 
-async function withTimeout(promise, message) {
+async function withTimeout(promise, message, limit = 25000) {
   let timer;
   try {
     return await Promise.race([
       promise,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), 25000);
+        timer = setTimeout(() => reject(new Error(message)), limit);
       }),
     ]);
   } finally {
@@ -258,32 +257,15 @@ async function withTimeout(promise, message) {
   }
 }
 
-function loadHands() {
-  if (!handsScript) {
-    const script = document.createElement('script');
-    script.src = `${MODEL_BASE}hands.js`;
-    script.crossOrigin = 'anonymous';
-    const loading = new Promise((resolve, reject) => {
-      script.onload = () => window.Hands ? resolve() : reject(new Error('手势引擎加载失败'));
-      script.onerror = () => reject(new Error('手势引擎加载失败，请检查网络'));
-      document.head.appendChild(script);
-    });
-    handsScript = withTimeout(loading, '手势引擎加载超时，请检查网络').catch(error => {
-      script.remove();
-      handsScript = null;
-      throw error;
-    });
-  }
-  return handsScript;
-}
-
 function stopCamera(message = '鼠标 / 触控模式') {
   const session = cameraSession;
   cameraSession = null;
+  session?.loading.abort();
   session?.stream?.getTracks().forEach(track => track.stop());
-  if (session?.hands) {
+  if (session) {
     // Let any outstanding inference finish before closing the MediaPipe instance.
-    Promise.resolve(session.pending).catch(() => {}).then(() => session.hands.close()).catch(console.warn);
+    Promise.resolve(session.pending).catch(() => {}).then(() => session.hands?.close())
+      .catch(console.warn).finally(() => session.assets?.release());
   }
   webcamVideo.srcObject = null;
   camPreview.hidden = true;
@@ -303,11 +285,11 @@ async function startCamera() {
     return;
   }
 
-  const session = { ready: false, lastVideoTime: -1, lastFrameAt: -Infinity };
+  const session = { ready: false, lastVideoTime: -1, lastFrameAt: -Infinity, loading: new AbortController() };
   cameraSession = session;
   cameraButton.textContent = '取消启动';
   setStatus('请允许摄像头权限');
-  let openingCamera = true;
+  let phase = 'camera';
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -325,23 +307,38 @@ async function startCamera() {
     await withTimeout(webcamVideo.play(), '摄像头启动超时 · 可重试');
     if (cameraSession !== session) return;
     camPreview.hidden = false;
-    openingCamera = false;
-
-    setStatus('正在加载手势模型…');
-    await loadHands();
-    if (cameraSession !== session) return;
-    session.hands = new window.Hands({ locateFile: filename => MODEL_BASE + filename });
-    session.hands.setOptions({
-      maxNumHands: 1,
-      modelComplexity: 0,
-      minDetectionConfidence: 0.55,
-      minTrackingConfidence: 0.5,
+    phase = 'download';
+    setStatus('正在下载手势模型…');
+    inputHelp.textContent = '首次加载需要下载模型 · 也可以先用触屏';
+    const { prepareHands } = await import('./gesture-loader.js?v=mobile-1');
+    const assets = await prepareHands(session.loading.signal, (percent, usingBackup) => {
+      if (cameraSession !== session) return;
+      setStatus(usingBackup ? `备用线路加载中 · ${percent}%` : `正在下载手势模型 · ${percent}%`);
     });
-    session.hands.onResults(results => {
-      if (cameraSession === session) onHandResults(results, performance.now());
+    if (cameraSession !== session) {
+      assets.release();
+      return;
+    }
+    session.assets = assets;
+    phase = 'engine';
+    setStatus('正在启动手势识别…');
+    // MediaPipe sets global runtime factories while it initializes.
+    session.pending = handsInitialization.then(async () => {
+      if (cameraSession !== session) return;
+      session.hands = new window.Hands({ locateFile: assets.locateFile });
+      session.hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0,
+        minDetectionConfidence: 0.55,
+        minTrackingConfidence: 0.5,
+      });
+      session.hands.onResults(results => {
+        if (cameraSession === session) onHandResults(results, performance.now());
+      });
+      await withTimeout(session.hands.initialize(), '手势引擎启动超时', 40000);
     });
-    session.pending = session.hands.initialize();
-    await withTimeout(session.pending, '手势模型加载超时 · 可重试');
+    handsInitialization = session.pending.catch(() => {});
+    await session.pending;
     if (cameraSession !== session) return;
     session.pending = null;
     session.ready = true;
@@ -352,14 +349,18 @@ async function startCamera() {
   } catch (error) {
     if (cameraSession !== session) return;
     console.warn(error);
-    if (openingCamera && error.name === 'NotAllowedError') {
+    if (phase === 'camera' && error.name === 'NotAllowedError') {
       stopCamera('摄像头权限未开启 · 可用鼠标或触屏');
-    } else if (openingCamera && error.name === 'NotFoundError') {
+    } else if (phase === 'camera' && error.name === 'NotFoundError') {
       stopCamera('未找到摄像头 · 可用鼠标或触屏');
-    } else if (openingCamera) {
+    } else if (phase === 'camera') {
       stopCamera('摄像头无法启动 · 可重试');
+    } else if (phase === 'download') {
+      stopCamera('手势模型下载失败 · 可重试');
+      inputHelp.textContent = '试试用 Safari 或 Chrome 打开，或继续触屏体验';
     } else {
-      stopCamera('手势模型无法加载 · 可重试');
+      stopCamera('手势引擎无法启动 · 可重试');
+      inputHelp.textContent = '试试用 Safari 或 Chrome 打开，或继续触屏体验';
     }
   }
 }

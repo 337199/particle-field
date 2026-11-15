@@ -4,6 +4,8 @@
 
 点击「开启摄像头」并授权后，移动手掌可操控粒子，捏合拇指与食指可汇聚，握拳可爆散，只伸食指可切换形态。切换一次后先放下食指，再伸出以切换下一次。摄像头画面在当前浏览器中处理。
 
+首次开启时会显示模型下载进度。下载失败时，浏览器会尝试从 jsDelivr 下载相同版本的模型；摄像头画面不会发送到该服务。如果在聊天软件内打不开摄像头，可以把链接复制到 Safari 或 Chrome。
+
 ## 本机预览
 
 解压后在 `particle-field` 目录打开 PowerShell，运行下面的命令。需要电脑上已安装 Python。
@@ -16,7 +18,7 @@ python -m http.server 8765 --bind 127.0.0.1
 
 ## 公网部署
 
-把目录内的 `index.html`、`style.css`、`app.js` 和完整的 `vendor/` 上传到站点目录。配置 HTTPS 后，访客就可以用浏览器访问。摄像头需要 HTTPS 或本机的 `localhost` / `127.0.0.1`。
+把目录内的 `index.html`、`style.css`、`app.js`、`gesture-loader.js` 和完整的 `vendor/` 上传到站点目录。配置 HTTPS 后，访客就可以用浏览器访问。摄像头需要 HTTPS 或本机的 `localhost` / `127.0.0.1`。
 
 以下是 Caddy 配置示例，域名和目录请替换为自己的值。
 
