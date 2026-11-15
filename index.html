@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0913">
+  <title>Particle Field · 手势粒子</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>Particle Field</h1>
+          <p>手势粒子</p>
+        </div>
+      </div>
+      <button id="cameraButton" class="camera-button" type="button" disabled>开启摄像头</button>
+    </header>
+
+    <section id="stage" class="stage" aria-label="粒子画布">
+      <div id="status" class="status" role="status">正在启动</div>
+      <div id="camPreview" class="camera-preview" hidden>
+        <video id="webcam" aria-label="摄像头取景" playsinline muted></video>
+      </div>
+      <p id="inputHelp" class="input-help">鼠标移动或触屏拖动 · 按住汇聚</p>
+      <div id="loading" class="loading" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="loadingMsg">正在加载粒子</p>
+      </div>
+    </section>
+
+    <section class="toolbar" aria-label="粒子控制">
+      <div class="control-group">
+        <h2>粒子形态</h2>
+        <div id="shapeButtons" class="button-row shapes"></div>
+      </div>
+      <div class="control-group">
+        <h2>粒子动作</h2>
+        <div class="button-row effects">
+          <button type="button" data-effect="pinch" disabled>汇聚 <kbd>1</kbd></button>
+          <button type="button" data-effect="fist" disabled>爆散 <kbd>2</kbd></button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
